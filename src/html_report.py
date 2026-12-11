@@ -115,8 +115,7 @@ def _excl_records(df_columns: "list[str]") -> set[str]:
 
 def _count_duplicates(df: pd.DataFrame) -> int:
     hashable = [c for c in df.columns
-                if not df[c].dropna().apply(
-                    lambda x: isinstance(x, (list, dict, np.ndarray))).any()]
+                if not df[c].dropna().apply(lambda x: isinstance(x, list)).any()]
     return int(df[hashable].duplicated().sum()) if hashable else 0
 
 
@@ -124,7 +123,7 @@ def _is_list_series(s: "pd.Series") -> bool:
     """Return True if any non-null value in *s* is a list or a Python-style
     string representation of one (e.g. ``"['a', 'b']"``)."""
     for v in s.dropna().head(10):
-        if isinstance(v, (list, np.ndarray)):
+        if isinstance(v, list):
             return True
         if isinstance(v, str) and v.strip().startswith("["):
             return True
@@ -141,8 +140,6 @@ def _ensure_list(v: object) -> list:
 
     if isinstance(v, list):
         return v
-    if isinstance(v, np.ndarray):
-        return v.tolist()
     if isinstance(v, str):
         stripped = v.strip()
         if stripped == "[]":
@@ -184,11 +181,6 @@ def _compute_eda_stats(df: pd.DataFrame, config: dict) -> dict:
             # each individual element is counted separately.
             parsed = s.apply(_ensure_list)
             exploded = parsed.explode().dropna()
-            # Nested elements (e.g. dicts in AIID "Entities") are unhashable;
-            # stringify them so nunique/value_counts work.
-            exploded = exploded.apply(
-                lambda x: x if isinstance(x, (str, int, float, bool)) else str(x)
-            )
             exploded = exploded[exploded.astype(str).str.strip().ne("")]
             entry["unique_count"] = int(exploded.nunique())
             vc = exploded.value_counts().head(20)
