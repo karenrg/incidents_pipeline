@@ -20,14 +20,26 @@ env/
 # vaciala antes de hacer commit: openai_api_key: ""
 # Alternativamente usá la variable de entorno OPENAI_API_KEY
 
-# Generated data — no commitear, se regeneran ejecutando el pipeline
+# Datos — no se versionan. Los CSV crudos se colocan a mano en data/raw/
+# (ver README) y los procesados/reportes se regeneran ejecutando el pipeline.
+data/raw/*
+!data/raw/.gitkeep
 data/processed/
 outputs/
 
-# OS
+# Material de tesis y archivos auxiliares (se mantienen en local, no en el repo)
+*.pptx
+escala_sentimiento.png
+script_presentacion.md
+seccion_*.md
+sentiment_validation.py
+_smoke_test.py
+testdir/
+
+# Editor / OS
+.vscode/
 .DS_Store
 Thumbs.db
 
-# Claude Code local settings
-.claude/settings.local.json
-.claude/scheduled_tasks.lock
+# Claude Code (configuración local)
+.claude/

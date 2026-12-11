@@ -3,6 +3,55 @@
 # =============================================================================
 # Solo necesitás editar la sección "REQUERIDO" para empezar.
 # Todo lo demás tiene valores por defecto que funcionan sin cambios.
+#
+# Convenciones generales de este archivo:
+#   - []  → lista vacía. En los filtros significa "no filtrar / incluir todo".
+#   - {}  → diccionario vacío. Significa "sin reglas / sin reemplazos".
+#   - ""  → texto vacío. En column_mapping significa "esta columna no existe
+#           en mi dataset"; el pipeline la omite y salta los análisis que la
+#           necesitan.
+#   - Las rutas son relativas a la carpeta raíz del proyecto.
+#
+# Orden de ejecución del pipeline (para entender de dónde sale cada columna):
+#   1. Ingesta        → lee el CSV y renombra columnas según column_mapping.
+#   2. Preprocesado   → convierte listas, crea year/year_month y aplica filtros.
+#   3. NLP            → genera "tokens" y "mental_health_flag".
+#   4. Sentimiento    → (opcional) genera "sentiment_score" y "sentiment_label".
+#   5. Análisis       → calcula las métricas → outputs/reports/metrics.json.
+#   6. Reporte HTML   → genera el reporte interactivo en reports_dir.
+#
+# -----------------------------------------------------------------------------
+# GUÍA RÁPIDA — cómo desactivar u omitir cada cosa
+# -----------------------------------------------------------------------------
+# Ningún parámetro opcional es obligatorio: todos se pueden desactivar sin que
+# el pipeline falle. Las CLAVES de este archivo no se deben borrar (el pipeline
+# las lee siempre); lo que se vacía es su VALOR, así:
+#
+#   Quiero...                                  Dejar...
+#   -----------------------------------------  ------------------------------------
+#   No filtrar por años                        filters.year_range: []
+#   No filtrar por región                      filters.regions: []
+#   Mi dataset no tiene fecha                  column_mapping.event_date: ""
+#   Mi dataset no tiene región                 column_mapping.geo_zone: ""
+#   Mi dataset no tiene nivel de gravedad      column_mapping.harmlevel: ""
+#   Mi dataset no tiene columnas multivalor    data.multilabel_columns: []
+#   No analizar sentimiento                    sentiment.enabled: false
+#   No agregar stopwords propias               nlp.custom_stopwords: []
+#   No unificar variantes de palabras          nlp.normalization_map: {}
+#   No detectar salud mental                   nlp.mental_health_keywords: []
+#   No excluir valores al contar categorías    analysis.exclude_values: []
+#   No graficar grupos vulnerables             analysis.vulnerable_groups: []
+#   No graficar la cronología de daño          analysis.harm_chronology_types: []
+#   No agrupar tipos de daño                   analysis.harm_aggregations: {}
+#   Sin filtros por rango en el reporte        reporting.html_report.range_filter_columns: []
+#
+# Ojo con reporting.html_report.filter_columns: con [] el reporte ofrece como
+# filtro TODAS las columnas categóricas (no ninguna). Para limitarlas, listá
+# solo las que quieras.
+#
+# Cuando una columna no existe (porque la dejaste en ""), el pipeline omite
+# solo los análisis que dependen de ella y sigue con el resto.
+# La única columna obligatoria es column_mapping.text_data.
 # =============================================================================
 
 
@@ -11,88 +60,159 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 data:
-  # Ruta al archivo CSV con los incidentes de IA
+  # Ruta al archivo CSV con los incidentes de IA.
+  # La codificación (utf-8, utf-8-sig, latin-1) y el separador (coma, punto y
+  # coma, tab...) se detectan automáticamente.
   source_path: "data/raw/oecd_aim.csv"
 
   # Mapeo de columnas: qué columna de tu CSV cumple cada rol en el análisis.
-  # - Lado izquierdo: rol interno del pipeline (no cambiar)
-  # - Lado derecho: nombre exacto de la columna en tu CSV
-  #
-  # Solo text_data y event_date son estrictamente necesarios.
-  # El resto se puede dejar vacío ("") si tu dataset no lo tiene.
+  #   - Lado izquierdo: nombre INTERNO que usa el pipeline (no cambiar).
+  #   - Lado derecho:   nombre EXACTO de la columna en tu CSV (respeta
+  #                     mayúsculas, tildes y espacios).
+  # Si tu dataset no tiene alguna de estas columnas, dejá el valor en ""
+  # (ej: harmlevel: ""). El pipeline la ignora y omite los gráficos que
+  # dependen de ella. La única obligatoria es text_data.
+  # Si ponés un nombre que no existe en el CSV, el pipeline se detiene con un
+  # error que lista las columnas disponibles.
+  # Las columnas del CSV que no aparecen acá se conservan con su nombre original.
   column_mapping:
-    text_data:   "summary"      # Texto principal del incidente (requerido)
-    event_date:  "date"         # Fecha del incidente (requerido)
-    geo_zone:    "region"       # Región geográfica (opcional)
-    tags_list:   "principles"   # Categorías o etiquetas (opcional)
-    harmtype:    "harmtype"     # Tipo de daño (opcional)
-    industries:  "industries"   # Industria o sector (opcional)
-    harmed:      "harmed"       # Grupos afectados (opcional)
-    harmlevel:   "harmlevel"    # Nivel de gravedad (opcional)
+    text_data:   "summary"            # (OBLIGATORIA) Texto principal del incidente. Se usa para NLP, nubes de palabras y sentimiento.
+    event_date:  "date"               # Fecha del incidente. De acá se derivan "year" y "year_month". Si es "", no se aplica el filtro de años ni los análisis temporales.
+    geo_zone:    "region"             # Región geográfica. Necesaria para el filtro de regiones y las comparaciones por región.
+    tags_list:   "principles"         # Principios OCDE de IA (o cualquier etiqueta temática del incidente).
+    harmtype:    "harmtype"           # Tipo de daño (ej: Psychological, Physical, Economic...).
+    industries:  "industries"         # Sector/industria donde se desplegó el sistema.
+    harmed:      "harmed"             # Grupos o actores afectados (ej: Children, Workers...).
+    harmlevel:   "harmlevel"          # Nivel de gravedad del daño (ver analysis.harm_level_severity).
 
-  # Columnas que contienen listas de valores (ej: '["sector1", "sector2"]').
-  # Dejá vacío si ninguna columna tiene este formato.
+  # Columnas cuyas celdas contienen listas de valores, escritas como texto
+  # (ej: '["sector1", "sector2"]'). Se convierten a listas reales de Python y
+  # además se generan columnas binarias "mlb_<columna>__<valor>" para ML.
+  # IMPORTANTE: como este paso corre DESPUÉS del renombrado, hay que usar el
+  # nombre INTERNO (lado izquierdo de column_mapping), ej: "tags_list" y no
+  # "principles". Si un nombre no existe se registra un warning y se omite.
+  # Si tu dataset no tiene columnas multivalor, dejá la lista vacía: []
   multilabel_columns:
+    - "tags_list"      # = principles (así se llama internamente tras el mapeo)
     - "industries"
+    - "harmed"
+    - "harmtype"
 
-  # Dónde guardar el dataset procesado (se crea automáticamente)
-  processed_path: "data/processed/incidents_processed.parquet"
+  # Dónde guardar el dataset ya procesado en formato Parquet (la carpeta se
+  # crea automáticamente). Se sobrescribe en cada ejecución.
+  # Este archivo se guarda siempre: no hay opción para desactivarlo. Si no lo
+  # querés, ignorá el archivo generado (data/processed/ no se versiona).
+  processed_path: "data/processed/oecd_aim_processed.parquet"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# OPCIONAL — Podés dejar estos valores como están o ajustarlos
+# OPCIONAL — Filtros de filas. Podés dejar estos valores como están o ajustarlos
 # ─────────────────────────────────────────────────────────────────────────────
 
 filters:
-  # Rango de años a incluir en el análisis. null = sin límite.
-  year_range: []
-  # Regiones a incluir. Lista vacía [] = todas las regiones.
-  regions: []
+  # Rango de años a incluir, ambos extremos inclusive: [año_inicio, año_fin].
+  # Se aplica sobre el año extraído de event_date. Las filas con fecha
+  # ilegible quedan fuera cuando este filtro está activo.
+  # Para NO filtrar por años, dejar: year_range: []
+  # (También se ignora si event_date no está mapeada en column_mapping.)
+  # Valor actual: replica el alcance del paper y la tesis.
+  year_range: [2014, 2023]
+
+  # Regiones a incluir. Se compara con los valores exactos de la columna
+  # geo_zone (respetando mayúsculas). Las filas de otras regiones se eliminan.
+  # Para NO filtrar por región (incluir todas), dejar: regions: []
+  # (También se ignora si geo_zone no está mapeada en column_mapping.)
+  regions:
+    - "North America"
+    - "Europe"
+    - "Asia"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # ANÁLISIS DE SENTIMIENTO — Desactivado por defecto
 # ─────────────────────────────────────────────────────────────────────────────
-# El sentimiento clasifica el texto de cada incidente como negativo alto/medio/bajo.
-# Requiere tiempo de cómputo extra. Activalo solo si lo necesitás.
+# Calcula para cada incidente un puntaje de NEGATIVIDAD entre 0 y 1
+# (columna "sentiment_score") y una etiqueta categórica Alta/Media/Baja
+# (columna "sentiment_label"). Habilita los gráficos de negatividad por
+# principio en el análisis.
+#
+# Si no querés analizar sentimiento, dejá enabled: false. En ese caso TODO el
+# resto de esta sección se ignora (no hace falta vaciarlo ni borrarlo).
 
 sentiment:
-  enabled: true   # Cambiá a true para activar el análisis de sentimiento
+  # true  → ejecuta el análisis de sentimiento (puede tardar varios minutos).
+  # false → se omite este paso y los gráficos de negatividad no se generan.
+  enabled: false
 
-  # Modelo a usar. Elegí uno:
-  #   "openai"      → GPT-4o-mini de OpenAI (necesita API key, más preciso)
-  #   "transformer" → Modelo de HuggingFace (no necesita API key, ~500 MB de descarga)
+  # Motor a usar para calcular la negatividad:
+  #   "transformer" → modelo local de HuggingFace (gratis, sin internet tras
+  #                   la primera descarga). Usa model_name y batch_size.
+  #   "openai"      → API de OpenAI (requiere API key, tiene costo por uso).
+  #                   Usa openai_model y openai_api_key.
   backend: "transformer"
 
-  # Solo necesario si backend = "openai"
+  # --- Solo aplican si backend: "openai" ---
+  # Modelo de OpenAI a consultar (uno por incidente, con temperature=0).
   openai_model:   "gpt-4o-mini"
-  openai_api_key: ""   # Pegá tu key aquí para uso local. NO subas esto a git.
-                       # Alternativa más segura: exportar como variable de entorno
-                       # export OPENAI_API_KEY="sk-proj-..."
+  # API key de OpenAI. Se recomienda dejarla vacía ("") y definir la variable
+  # de entorno OPENAI_API_KEY; si la variable existe, tiene prioridad sobre
+  # este valor. No subas tu key al repositorio.
+  openai_api_key: ""
 
-  # Solo necesario si backend = "transformer"
+  # --- Solo aplican si backend: "transformer" ---
+  # Nombre del modelo de HuggingFace. El puntaje es la probabilidad que el
+  # modelo asigna a la clase "negative".
+  # Si nlp.language es "spanish" y dejás este modelo (el default en inglés),
+  # se cambia automáticamente a "pysentimiento/robertuito-sentiment-analysis".
   model_name:  "cardiffnlp/twitter-roberta-base-sentiment-latest"
+  # Cantidad de textos procesados por lote. Bajalo (ej: 8 o 16) si te quedás
+  # sin memoria; subilo si tenés GPU para ir más rápido.
   batch_size:  32
 
-  # Umbrales de clasificación (score de negatividad entre 0 y 1)
+  # Umbrales para convertir el puntaje (0–1) en etiqueta:
+  #   score >= high            → "Alta"
+  #   medium <= score < high   → "Media"
+  #   score < medium           → "Baja"
+  # Debe cumplirse: medium < high.
   thresholds:
-    high:   0.7   # >= 0.7 → "Alta"
-    medium: 0.4   # >= 0.4 → "Media", < 0.4 → "Baja"
+    high:   0.7
+    medium: 0.4
 
+  # Validación contra etiquetas humanas (opcional). Compara "sentiment_label"
+  # con una columna anotada manualmente y guarda matriz de confusión y
+  # precision/recall/F1 en <reports_dir>/sentiment_evaluation.json.
   evaluation:
-    enabled: false   # true = comparar contra etiquetas manuales (uso avanzado)
+    # true → corre la evaluación (requiere sentiment.enabled: true).
+    # false → no se evalúa.
+    enabled: false
+    # Columna del CSV con la etiqueta humana. Sus valores deben ser
+    # exactamente "Alta", "Media" o "Baja". Si la columna no existe, la
+    # evaluación se omite con un warning.
     human_label_column: "human_label"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # NLP — Procesamiento de texto
 # ─────────────────────────────────────────────────────────────────────────────
+# A partir de text_data se genera la columna "tokens" (palabras limpias y
+# lematizadas, usadas en las nubes de palabras y el top de términos) y la
+# columna "mental_health_flag" (1/0).
 
 nlp:
-  language: "english"      # Idioma del texto ("english" o "spanish")
-  min_token_length: 3      # Ignorar palabras de menos de N caracteres
+  # Idioma de los textos: "english" o "spanish". Define la lista de stopwords
+  # de NLTK, el lematizador y el modelo de sentimiento por defecto.
+  language: "english"
 
-  # Palabras a ignorar además de las stopwords estándar
+  # Largo mínimo (en caracteres) que debe tener una palabra para conservarse.
+  # Con 3 se descartan palabras como "a", "of", "is". Usar 1 para no filtrar.
+  min_token_length: 3
+
+  # Palabras adicionales a eliminar, además de las stopwords estándar del
+  # idioma. Útil para quitar términos muy frecuentes que no aportan
+  # significado (ej: "ai" en un dataset que trata todo sobre IA).
+  # Escribirlas en minúscula y en su forma lematizada (singular).
+  # También se aplican a la nube de palabras del reporte HTML.
+  # Para no agregar ninguna, dejar: custom_stopwords: []
   custom_stopwords:
     - "ai"
     - "u"
@@ -102,78 +222,147 @@ nlp:
     - "say"
     - "use"
     - "would"
+    - "also"
+    - "one"
+    - "year"
+    - "could"
+    - "make"
+    - "said"
+    - "according"
 
-  # Normalización: reemplazar variantes de una misma palabra por su forma canónica
+  # Reemplazos aplicados DESPUÉS de lematizar, para unificar variantes que el
+  # lematizador no resuelve. Formato →  palabra_original: palabra_final
+  # Ej: "deepfakes" y "deepfake" se cuentan como un mismo término.
+  # Para no aplicar reemplazos, dejar: normalization_map: {}
   normalization_map:
     deepfakes: "deepfake"
     chatbots:  "chatbot"
     warns:     "warn"
     using:     "use"
     used:      "use"
+    worker:    "worker"
+    workers:   "worker"
 
-  # Palabras clave para detectar incidentes relacionados con salud mental
+  # Frases/palabras que marcan un incidente como relacionado con salud
+  # mental. Si text_data contiene alguna (búsqueda por subcadena, sin
+  # distinguir mayúsculas), mental_health_flag = 1; si no, 0.
+  # Alimenta el resumen anual de salud mental.
+  # Para desactivarlo (todas las filas quedan en 0), dejar: mental_health_keywords: []
   mental_health_keywords:
     - "mental health"
     - "stress"
     - "anxiety"
     - "depression"
     - "psychological"
+    - "suicide"
+    - "self-harm"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # ANÁLISIS DESCRIPTIVO — Parámetros de las métricas
 # ─────────────────────────────────────────────────────────────────────────────
+# Las métricas resultantes se guardan en <reports_dir>/metrics.json y se
+# muestran en el reporte HTML. Si una columna no existe en los datos, la
+# métrica correspondiente simplemente se omite (no da error).
 
 analysis:
-  # Nombres de columna internos del pipeline (generados automáticamente, no cambiar)
+  # Qué columna del DataFrame procesado usa cada métrica.
+  #   - Lado izquierdo: rol dentro del análisis (no cambiar).
+  #   - Lado derecho:   nombre INTERNO de la columna, es decir, el lado
+  #                     izquierdo de column_mapping o una columna derivada
+  #                     por el pipeline. NO es el nombre original del CSV.
+  # Normalmente no hace falta tocar esta sección.
+  # Si una de estas columnas no existe en los datos (por ejemplo porque la
+  # dejaste en "" en column_mapping), la métrica que la usa se omite sola.
+  # Para desactivar un análisis, hacelo desde column_mapping, no desde acá.
   columns:
-    region:             "geo_zone"
-    year:               "year"
-    year_month:         "year_month"
-    tags:               "tags_list"
-    harm_type:          "harmtype"
-    industries:         "industries"
-    harmed:             "harmed"
-    harm_level:         "harmlevel"
-    sentiment_score:    "sentiment_score"
-    mental_health_flag: "mental_health_flag"
-    tokens:             "tokens"
+    region:             "geo_zone"            # Agrupación por región.
+    year:               "year"                # Derivada de event_date.
+    year_month:         "year_month"          # Derivada de event_date (series mensuales).
+    tags:               "tags_list"           # Principios / etiquetas.
+    harm_type:          "harmtype"            # Tipo de daño.
+    industries:         "industries"          # Sector.
+    harmed:             "harmed"              # Grupos afectados.
+    harm_level:         "harmlevel"           # Nivel de gravedad.
+    sentiment_score:    "sentiment_score"     # Generada por el paso de sentimiento.
+    mental_health_flag: "mental_health_flag"  # Generada por el paso NLP.
+    tokens:             "tokens"              # Generada por el paso NLP.
 
-  # Valores a excluir de los gráficos (celdas vacías, desconocidos)
+  # Valores que se descartan al contar tipos de daño (harm_type) y grupos
+  # afectados (harmed), para que no aparezcan como categorías en los gráficos.
+  # Comparación exacta (respeta mayúsculas). "" descarta celdas vacías.
+  # Para no excluir nada, dejar: exclude_values: []
   exclude_values: ["Unknown", "unclear", ""]
 
-  # Grupos vulnerables a destacar en el análisis
+  # Valores de la columna "harmed" que se consideran grupos vulnerables. Se
+  # cuenta cuántos incidentes afectan a cada uno (coincidencia exacta).
+  # Estos son los valores iniciales; en el reporte HTML se pueden cambiar
+  # desde el botón "⚙ Configurar charts".
+  # Para omitir este gráfico, dejar: vulnerable_groups: []
   vulnerable_groups:
-    - "Minors"
+    - "Children"
     - "Women"
-    - "Women, Minority Groups"
-    - "Black People"
-    - "Patients"
+    - "Minorities"
+    - "Workers"
 
-  # Cuántos items mostrar en los rankings
-  top_n_principles: 6
-  top_n_industries: 10
-  top_n_harmed:     10
+  # Cuántas categorías mostrar en los rankings (las N más frecuentes).
+  # Deben ser enteros positivos. No existe un valor "sin límite": para mostrar
+  # todas las categorías, poné un número mayor que la cantidad que tenés
+  # (por ejemplo 100). Si la columna correspondiente no existe, no se usan.
+  top_n_principles: 7     # Principios en la distribución por región y en la negatividad por principio.
+  top_n_industries: 10    # Sectores en el ranking de industrias.
+  top_n_harmed:     10    # Grupos afectados en la distribución por región.
 
-  # Ventanas para la media móvil (en meses)
+  # Ventanas (en meses) de las medias móviles aplicadas a la serie mensual de
+  # negatividad por principio. Solo se usa si el sentimiento está activado.
+  # Debe tener al menos un valor; el primero es el que se grafica.
   moving_average_windows: [3, 6, 12]
 
-  # Tipos de daño que se grafican en la cronología
+  # Tipos de daño cuya evolución anual se grafica en la "Cronología de daño"
+  # (Figura 11 del paper: tipos con tendencia creciente). Deben coincidir
+  # exactamente con valores de la columna harmtype.
+  # Para omitir este gráfico, dejar: harm_chronology_types: []
   harm_chronology_types:
-    - "Lack of capability or robustness"
-    - "Unfair discrimination and misrepresentation"
+    - "Psychological"
+    - "Physical"
+    - "Human rights"
 
-  # Agrupaciones opcionales de tipos de daño
-  harm_aggregations:
-    Health: ["Physical", "Psychological"]
+  # Agrupa tipos de daño específicos en categorías más amplias. Crea la
+  # columna derivada "harmtype_category"; los valores no listados se dejan
+  # igual. Formato:
+  #   harm_aggregations:
+  #     "Daño a la persona": ["Physical", "Psychological"]
+  #     "Daño económico":    ["Economic/Property", "Financial"]
+  # Para no agrupar nada, dejar: harm_aggregations: {}
+  harm_aggregations: {}
 
-  # Escala de severidad para el índice de daño
+  # Puntaje numérico de gravedad para cada valor de la columna harmlevel.
+  # Se usa para el "Índice de severidad" anual: por cada incidente se toma el
+  # máximo puntaje de sus niveles y luego se promedia por año.
+  #
+  # ATENCIÓN — es un parámetro del dataset, no del código:
+  #   - Las claves deben coincidir EXACTAMENTE con los valores de la columna
+  #     harmlevel de tu CSV (respetando mayúsculas y espacios).
+  #   - Los valores que no estén listados acá cuentan como 0. Si ninguna clave
+  #     coincide, el índice da 0 en todos los años y el pipeline NO avisa: no
+  #     es un error, es que el mapa no corresponde a tus datos.
+  #   - Los incidentes sin ningún nivel (celda vacía o lista vacía) no entran
+  #     en el promedio.
+  #
+  # Valores actuales: los 4 niveles que trae data/raw/oecd_aim.csv. Los
+  # puntajes están en 0 a propósito: COMPLETALOS con la escala que quieras
+  # usar (por ejemplo, de menor a mayor gravedad). Mientras sigan en 0, el
+  # índice sale 0.
+  #
+  # Si cambiás de dataset, reemplazá las claves por los valores de tu columna.
+  # Si tu dataset no tiene nivel de gravedad, poné harmlevel: "" en
+  # column_mapping y este bloque se ignora. La clave harm_level_severity debe
+  # seguir existiendo; si no querés puntajes, dejá: harm_level_severity: {}
   harm_level_severity:
-    "none":                        0
-    "AI tangible harm near-miss":  1
-    "AI tangible harm issue":      2
-    "AI tangible harm event":      3
-
+    "Hazard":             0
+    "Non-physical harm":  0
+    "Injury":             0
+    "Death":              0
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -181,12 +370,33 @@ analysis:
 # ─────────────────────────────────────────────────────────────────────────────
 
 reporting:
-  report_title:       "Análisis de Incidentes de IA"
-  data_source_label:  "AI Incident Database (OECD)"
-  reports_dir:        "outputs/reports"   # Dónde guardar el HTML y el JSON de métricas
+  # Título principal del reporte HTML (encabezado y pestaña del navegador).
+  report_title:       "Análisis de Incidentes de IA — OECD AIM"
+  # Texto de la etiqueta que indica la fuente de datos, debajo del título.
+  # Dejar "" para no mostrarla.
+  data_source_label:  "OECD AI Incidents Monitor (AIM)"
+  # Carpeta donde se guardan el reporte HTML, metrics.json y
+  # sentiment_evaluation.json (se crea si no existe).
+  reports_dir:        "outputs/reports"
 
+  # Opciones del panel de filtros interactivo del reporte HTML.
+  # Los nombres de columna son los INTERNOS (ej: "geo_zone", "year").
   html_report:
-    filter_columns:       []       # Vacío = todas las columnas disponibles
-    range_filter_columns: ["year"] # Columnas numéricas con slider de rango
+    # Columnas categóricas que se ofrecen como filtro desplegable.
+    # Para ofrecer TODAS las columnas categóricas disponibles, dejar: []
+    # Para limitarlas, listarlas, ej: ["geo_zone", "harmtype", "industries"]
+    filter_columns:       []
+    # Columnas numéricas que se filtran por rango (desde–hasta), ej: año.
+    # Para no ofrecer ningún filtro por rango, dejar: []
+    range_filter_columns: ["year"]
+    # (Opcional) Textos personalizados para las tarjetas KPI del análisis.
+    # Si se omite, se usan los textos por defecto. Ej:
+    # kpi_labels:
+    #   n_incidents: "Incidentes analizados"
+    #   period:      "Período"
 
+
+# Semilla para los generadores aleatorios (random, numpy y torch).
+# Garantiza que los resultados sean reproducibles entre ejecuciones.
+# Cualquier entero sirve; cambiarlo solo si querés otra corrida aleatoria.
 random_state: 42
