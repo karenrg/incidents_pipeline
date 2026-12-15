@@ -487,7 +487,7 @@ const LANGS = {{
     chart_indust: 'Top industrias', chart_harmed: 'Grupos afectados por región',
     chart_vulner: 'Grupos vulnerables', chart_chrono: 'Cronología de daño',
     chart_mh: 'Incidentes de salud mental',
-    chart_neg: 'Negatividad mensual por principio', chart_neg_yearly: 'Negatividad anual por principio (Figura 13)', chart_tok: 'Tokens más frecuentes',
+    chart_neg_all: 'Negatividad mensual general — promedio', chart_neg_max: 'Negatividad mensual general — máximo', neg_mean_lbl: 'Promedio mensual', neg_max_lbl: 'Máximo mensual', neg_ma_lbl: 'Promedio móvil', chart_neg: 'Negatividad mensual por principio', chart_neg_yearly: 'Negatividad anual por principio (Figura 13)', chart_tok: 'Tokens más frecuentes',
     records_of: 'registros', of_total: 'del total',
     col_summary_title: 'Resumen de columnas',
     multilabel_note: '<strong>Nota metodológica:</strong> las columnas marcadas como <em>multilabel</em> (principios, industrias, grupos afectados, tipos de daño) pueden contener múltiples valores por incidente. Para calcular frecuencias y distribuciones, el pipeline aplica <em>binary relevance decomposition</em>: cada valor de la lista se trata como una fila independiente. Esto implica que las sumas de esas columnas superan el total de incidentes — es el comportamiento esperado, no un error.',
@@ -545,7 +545,7 @@ const LANGS = {{
     chart_indust: 'Top Industries', chart_harmed: 'Affected Groups by Region',
     chart_vulner: 'Vulnerable Groups', chart_chrono: 'Harm Chronology',
     chart_mh: 'Mental Health Incidents',
-    chart_neg: 'Monthly Negativity by Principle', chart_neg_yearly: 'Yearly Negativity by Principle (Figure 13)', chart_tok: 'Most Frequent Tokens',
+    chart_neg_all: 'Overall Monthly Negativity — mean', chart_neg_max: 'Overall Monthly Negativity — maximum', neg_mean_lbl: 'Monthly mean', neg_max_lbl: 'Monthly maximum', neg_ma_lbl: 'Moving average', chart_neg: 'Monthly Negativity by Principle', chart_neg_yearly: 'Yearly Negativity by Principle (Figure 13)', chart_tok: 'Most Frequent Tokens',
     records_of: 'records', of_total: 'of total',
     col_summary_title: 'Column Summary',
     multilabel_note: '<strong>Methodological note:</strong> columns marked as <em>multilabel</em> (principles, industries, affected groups, harm types) can contain multiple values per incident. To compute frequencies and distributions, the pipeline applies <em>binary relevance decomposition</em>: each value in the list is treated as an independent row. This means column totals will exceed the total number of incidents — this is expected behaviour, not an error.',
@@ -1208,6 +1208,10 @@ function renderMetricsCharts() {{
     ...(hasYear ? [
       {{ id:'mc-mh',     title: t('chart_mh'),       fn: chartMentalHealth }},
     ] : []),
+    ...(hasYear && hasSentiment ? [
+      {{ id:'mc-neg-all', title: t('chart_neg_all'),     fn: (id) => chartNegativityOverall(id, 'mean') }},
+      {{ id:'mc-neg-max', title: t('chart_neg_max'),     fn: (id) => chartNegativityOverall(id, 'max') }},
+    ] : []),
     ...(hasYear && hasSentiment && hasTags ? [
       {{ id:'mc-neg',     title: t('chart_neg'),         fn: chartNegativity }},
       {{ id:'mc-neg-yr',  title: t('chart_neg_yearly'),  fn: chartNegativityYearly }},
@@ -1433,6 +1437,44 @@ function chartMentalHealth(id) {{
     yaxis2:{{title:t('pct_total'), overlaying:'y', side:'right', showgrid:false}}
   }}, PCFG);
   addLegendTooltips(id, mhNames);
+}}
+
+// kind: 'mean' (monthly average) or 'max' (monthly maximum)
+function chartNegativityOverall(id, kind) {{
+  kind = kind || 'mean';
+  const rows = _afYears(METRICS.negativity_overall || [], 'year_month');
+  if (!rows.length) {{ noDom(id); return; }}
+  const isMax = kind === 'max';
+  const valKey = isMax ? 'score_max' : 'score';
+  const maPrefix = valKey + '__ma';
+  const lineColor = isMax ? '#f7a14f' : '#9aa5b8';
+  const maColor   = isMax ? '#d9480f' : '#4f6ef7';
+  const rawLbl    = t(isMax ? 'neg_max_lbl' : 'neg_mean_lbl');
+  // First moving-average column for this measure, if present
+  const maKey = Object.keys(rows[0]).find(k => k.startsWith(maPrefix));
+  const x = rows.map(r => r.year_month);
+  const traces = [{{
+    x: x, y: rows.map(r => r[valKey] ?? null),
+    name: rawLbl, type: 'scatter', mode: 'lines+markers', connectgaps: false,
+    line: {{ color: lineColor, width: 1 }}, marker: {{ size: 4, color: lineColor }},
+    hovertemplate: rawLbl + '<br>%{{x}}: %{{y:.3f}}<extra></extra>'
+  }}];
+  if (maKey) {{
+    const w = maKey.replace(maPrefix, '');
+    const maLbl = t('neg_ma_lbl') + ' (' + w + ') — ' + rawLbl.toLowerCase();
+    traces.push({{
+      x: x, y: rows.map(r => r[maKey] ?? null),
+      name: maLbl, type: 'scatter', mode: 'lines', connectgaps: false,
+      line: {{ color: maColor, width: 3 }},
+      hovertemplate: maLbl + '<br>%{{x}}: %{{y:.3f}}<extra></extra>'
+    }});
+  }}
+  Plotly.newPlot(id, traces, {{
+    ...BL(t('month_lbl'), t('neg_score')),
+    showlegend: true, legend: {{ orientation: 'h', y: -0.35, x: 0.5, xanchor: 'center', font: {{ size: 10 }} }},
+    margin: {{ t: 10, b: 110, l: 70, r: 20 }},
+    yaxis: {{ range: [0, 1] }}, xaxis: {{ tickangle: -45, nticks: 12 }}
+  }}, PCFG);
 }}
 
 function chartNegativity(id) {{

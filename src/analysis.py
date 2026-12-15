@@ -225,6 +225,35 @@ def wc_tokens_by_col(df: pd.DataFrame, config: dict, top_n: int = 150) -> dict:
     return result
 
 
+def negativity_overall(df: pd.DataFrame, config: dict) -> pd.DataFrame:
+    """Monthly average negativity score over ALL incidents (not split by tag).
+
+    Returns one row per month with the columns ``year_month``, ``score`` (monthly
+    mean), ``score_max`` (monthly maximum), ``n`` (incidents with a score in that
+    month) and, per window in ``moving_average_windows``, the moving averages
+    ``score__ma<window>`` (of the mean) and ``score_max__ma<window>`` (of the max).
+    Returns an empty frame if the month or sentiment columns are missing.
+    """
+    if not _has_col(df, config, "year_month"):
+        return pd.DataFrame()
+    score_col = _col(config, "sentiment_score")
+    if score_col not in df.columns:
+        return pd.DataFrame()
+    year_month = _col(config, "year_month")
+    windows = config["analysis"]["moving_average_windows"]
+
+    grouped = df.dropna(subset=[score_col]).groupby(year_month)[score_col]
+    result = pd.DataFrame(
+        {"score": grouped.mean(), "score_max": grouped.max(), "n": grouped.size()}
+    ).sort_index()
+    for window in windows:
+        result[f"score__ma{window}"] = result["score"].rolling(window=window, min_periods=1).mean()
+        result[f"score_max__ma{window}"] = result["score_max"].rolling(window=window, min_periods=1).mean()
+
+    result.index = result.index.astype(str)
+    return result.rename_axis("year_month").reset_index()
+
+
 def negativity_by_principle(df: pd.DataFrame, config: dict) -> pd.DataFrame:
     """Monthly average negativity score for the most frequent tags/principles."""
     if not _has_col(df, config, "tags") or not _has_col(df, config, "year_month"):
@@ -346,6 +375,11 @@ def run_analysis(df: pd.DataFrame, config: dict) -> dict:
             orient="records"
         ),
         "harm_chronology": harm_chronology(df, config).reset_index().to_dict(orient="records"),
+        "negativity_overall": (
+            negativity_overall(df, config).to_dict(orient="records")
+            if _col(config, "sentiment_score") in df.columns
+            else []
+        ),
         "negativity_by_principle": (
             negativity_by_principle(df, config).to_dict(orient="records")
             if _col(config, "sentiment_score") in df.columns
