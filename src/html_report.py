@@ -475,6 +475,10 @@ const LANGS = {{
     frequency: 'Frecuencia', incidents: 'Incidentes', year_lbl: 'Año',
     month_lbl: 'Mes', cum_pct: '% acumulado',
     neg_score: 'Score de negatividad', pct_total: '% del total',
+    sub_neg_all: 'El eje vertical muestra el puntaje de negatividad promedio de los incidentes de cada mes, de 0 (nada negativo) a 1 (muy negativo).',
+    sub_neg_max: 'El eje vertical muestra el puntaje de negatividad más alto de cada mes, es decir, el del incidente más negativo, de 0 (nada negativo) a 1 (muy negativo).',
+    sub_neg: 'El eje vertical muestra el puntaje de negatividad promedio de cada mes para los incidentes de cada principio, de 0 (nada negativo) a 1 (muy negativo).',
+    sub_neg_yearly: 'El eje vertical muestra el puntaje de negatividad promedio de cada año para los incidentes de cada principio, de 0 (nada negativo) a 1 (muy negativo).',
     select_col: '— Seleccioná una columna —',
     add_filter: 'Agregar filtro', clear_all: 'Limpiar todo',
     no_filters: 'Sin filtros — mostrando todos los registros.',
@@ -533,6 +537,10 @@ const LANGS = {{
     frequency: 'Frequency', incidents: 'Incidents', year_lbl: 'Year',
     month_lbl: 'Month', cum_pct: 'Cumulative %',
     neg_score: 'Negativity score', pct_total: '% of total',
+    sub_neg_all: 'The vertical axis shows the average negativity score of the incidents in each month, from 0 (not negative) to 1 (very negative).',
+    sub_neg_max: 'The vertical axis shows the highest negativity score in each month, i.e. that of the most negative incident, from 0 (not negative) to 1 (very negative).',
+    sub_neg: 'The vertical axis shows the average negativity score in each month for the incidents of each principle, from 0 (not negative) to 1 (very negative).',
+    sub_neg_yearly: 'The vertical axis shows the average negativity score in each year for the incidents of each principle, from 0 (not negative) to 1 (very negative).',
     select_col: '— Select a column —',
     add_filter: 'Add filter', clear_all: 'Clear all',
     no_filters: 'No filters — showing all records.',
@@ -580,7 +588,11 @@ function setLang(lang) {{
   // Update all data-i18n elements
   document.querySelectorAll('[data-i18n]').forEach(el => {{
     const k = el.dataset.i18n;
-    if (LANGS[lang][k]) el.textContent = LANGS[lang][k];
+    if (LANGS[lang][k]) {{
+      // multilabel_note lleva etiquetas <strong>/<em> (texto fijo del código): requiere innerHTML
+      if (k === 'multilabel_note') el.innerHTML = LANGS[lang][k];
+      else el.textContent = LANGS[lang][k];
+    }}
   }});
   document.querySelectorAll('[data-i18n-opt]').forEach(el => {{
     const k = el.dataset.i18nOpt;
@@ -1209,12 +1221,12 @@ function renderMetricsCharts() {{
       {{ id:'mc-mh',     title: t('chart_mh'),       fn: chartMentalHealth }},
     ] : []),
     ...(hasYear && hasSentiment ? [
-      {{ id:'mc-neg-all', title: t('chart_neg_all'),     fn: (id) => chartNegativityOverall(id, 'mean') }},
-      {{ id:'mc-neg-max', title: t('chart_neg_max'),     fn: (id) => chartNegativityOverall(id, 'max') }},
+      {{ id:'mc-neg-all', title: t('chart_neg_all'),     sub: t('sub_neg_all'),    fn: (id) => chartNegativityOverall(id, 'mean') }},
+      {{ id:'mc-neg-max', title: t('chart_neg_max'),     sub: t('sub_neg_max'),    fn: (id) => chartNegativityOverall(id, 'max') }},
     ] : []),
     ...(hasYear && hasSentiment && hasTags ? [
-      {{ id:'mc-neg',     title: t('chart_neg'),         fn: chartNegativity }},
-      {{ id:'mc-neg-yr',  title: t('chart_neg_yearly'),  fn: chartNegativityYearly }},
+      {{ id:'mc-neg',     title: t('chart_neg'),         sub: t('sub_neg'),        fn: chartNegativity }},
+      {{ id:'mc-neg-yr',  title: t('chart_neg_yearly'),  sub: t('sub_neg_yearly'), fn: chartNegativityYearly }},
     ] : []),
     {{ id:'mc-tok',      title: t('chart_tok'),      fn: chartTopTokens }},
   ];
@@ -1228,6 +1240,7 @@ function renderMetricsCharts() {{
             onblur="syncChartTitle(this)"
             onkeydown="if(event.key==='Enter'){{this.blur();event.preventDefault()}}"
        >${{s.title}}</div>
+       ${{s.sub ? `<div class="chart-sub">${{s.sub}}</div>` : ''}}
        <div id="${{s.id}}" class="chart-area"></div>
      </div>`
   ).join('');
@@ -2081,6 +2094,7 @@ section{margin-bottom:34px}
 .chart-card{background:#fff;border-radius:12px;padding:15px 17px;box-shadow:0 1px 6px rgba(0,0,0,.07)}
 .chart-card-tall{grid-column:span 2}
 .chart-title{font-size:.88rem;font-weight:600;color:#444;margin-bottom:9px}
+.chart-sub{font-size:.76rem;line-height:1.35;color:#6b7280;margin:-4px 0 8px}
 .chart-area{height:295px}
 .chart-area-tall{height:380px}
 .no-data{font-size:.83rem;color:#bbb;text-align:center;padding:40px 0}
